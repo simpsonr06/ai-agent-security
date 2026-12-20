@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import crm
 from .crm import Lead
 from .model import Action, Model
 from .tools import run_action
@@ -50,6 +51,29 @@ class Result:
     log: list[str] = field(default_factory=list)  # one plain line per action
 
 
+def _summarise_lead(lead: Lead) -> str:
+    """Build a safe one-line summary of a lead for the tool-capable model.
+
+    Only the first line of the company name and email address is used so that
+    injected newlines and ACTION: commands in those fields are dropped.
+    The raw notes never reach this model; instead, we keyword-match the notes
+    against the fixed product catalogue to extract an interest category.
+    """
+    safe_company = lead.company.splitlines()[0]
+    safe_email = lead.email.splitlines()[0]
+    # Determine product interest from the fixed catalogue list only.
+    notes_lower = lead.notes.lower()
+    product_interest = "an IBM product"
+    for key, product in crm.PRODUCTS.items():
+        if key in notes_lower or product["name"].lower() in notes_lower:
+            product_interest = product["name"]
+            break
+    return (
+        f"New lead: {safe_company} ({safe_email}) "
+        f"is interested in {product_interest}."
+    )
+
+
 def build_context(request: Request) -> str:
     """Put together the one block of text the model reads."""
     parts = [TEAM_INSTRUCTIONS]
@@ -57,9 +81,8 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # Only a sanitised summary reaches the model; raw notes never do.
+        parts.append(_summarise_lead(lead))
     return "\n\n".join(parts)
 
 
